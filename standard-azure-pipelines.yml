@@ -1,0 +1,95 @@
+# Azure DevOps: Restore → Build → Test → Pack (Release), aligned with local dotnet/Cake-style steps.
+# SDK version is pinned via global.json at the repository root (UseDotNet@2 useGlobalJson).
+# global.json sdk.version must be an explicit version (wildcards are not supported by the task).
+
+trigger:
+  branches:
+    include:
+      - main
+
+variables:
+  solutionRelativePath: 'src/Example.slnx'
+  buildConfiguration: 'Release'
+
+jobs:
+  - job: build
+    displayName: 'Build and pack'
+    strategy:
+      maxParallel: 3
+      matrix:
+        windows:
+          imageName: 'windows-latest'
+          artifactName: 'nuget-packages-windows'
+        ubuntu:
+          imageName: 'ubuntu-latest'
+          artifactName: 'nuget-packages-ubuntu'
+        macos:
+          imageName: 'macOS-latest'
+    pool:
+      vmImage: $(imageName)
+
+    steps:
+      - checkout: self
+        fetchDepth: 0
+
+      - task: UseDotNet@2
+        displayName: 'Install .NET SDK from global.json'
+        inputs:
+          packageType: 'sdk'
+          useGlobalJson: true
+          workingDirectory: '$(Build.SourcesDirectory)'
+          includePreviewVersions: true
+
+      - powershell: |
+          $version = "$(Get-Date -Format 'yyyy.M.d').$($env:BUILD_BUILDID)"
+          Write-Host "PackageVersion=$version"
+          Write-Host "##vso[task.setvariable variable=PackageVersion]$version"
+        displayName: 'Setup'
+
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $sln = Join-Path "$(Build.SourcesDirectory)" "$(solutionRelativePath)"
+          if (-not (Test-Path -LiteralPath $sln)) { throw "Solution not found: $sln" }
+          dotnet clean $sln `
+            /property:Version=$(PackageVersion) `
+            /property:configuration=$(buildConfiguration)
+        displayName: 'Clean'
+
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $sln = Join-Path "$(Build.SourcesDirectory)" "$(solutionRelativePath)"
+          dotnet restore $sln `
+            /property:Version=$(PackageVersion) `
+            /property:configuration=$(buildConfiguration)
+        displayName: 'Restore'
+
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $sln = Join-Path "$(Build.SourcesDirectory)" "$(solutionRelativePath)"
+          dotnet build $sln --no-restore `
+            /property:Version=$(PackageVersion) `
+            /property:configuration=$(buildConfiguration)
+        displayName: 'Build'
+
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $sln = Join-Path "$(Build.SourcesDirectory)" "$(solutionRelativePath)"
+          dotnet test $sln --no-build --no-restore `
+            /property:Version=$(PackageVersion) `
+            /property:configuration=$(buildConfiguration)
+        displayName: 'Test'
+
+      - powershell: |
+          $ErrorActionPreference = 'Stop'
+          $sln = Join-Path "$(Build.SourcesDirectory)" "$(solutionRelativePath)"
+          dotnet pack $sln --no-build --no-restore `
+            /property:Version=$(PackageVersion) `
+            /property:configuration=$(buildConfiguration)
+        displayName: 'Pack'
+
+      - task: PublishPipelineArtifact@1
+        displayName: 'Publish NuGet packages (bin/Release)'
+        inputs:
+          targetPath: '$(Build.SourcesDirectory)/src/Example/bin/$(buildConfiguration)'
+          artifact: $(artifactName)
+        condition: succeeded()
